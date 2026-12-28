@@ -184,6 +184,18 @@ body.sidebar-page { background: var(--vscode-sideBar-background); color: var(--v
 .status-D { color: var(--vscode-gitDecoration-deletedResourceForeground); }
 .status-R { color: var(--vscode-gitDecoration-renamedResourceForeground); }
 
+/* Branch comparison */
+.compare { flex: 1; min-height: 0; overflow: auto; padding-bottom: 6px; }
+.compare-title { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0 8px; white-space: nowrap; padding: 8px 12px 4px; }
+.compare-title strong { font-size: 1.15em; font-weight: 600; }
+.compare-branch { padding: 4px 12px; user-select: text; }
+.compare-name, .compare-author { display: flex; align-items: center; gap: 4px; white-space: nowrap; }
+.compare-name > :not(.branch-name) { flex: none; }
+.compare-name .branch-name { color: var(--vscode-textLink-foreground); }
+.compare-subject { margin: 3px 0; padding: 2px 8px; border: 1px solid var(--border); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.compare-author > :nth-child(2) { overflow: hidden; text-overflow: ellipsis; }
+.compare .file-row.focused { background: var(--vscode-list-inactiveSelectionBackground); }
+
 /* Context menu */
 .menu { position: fixed; z-index: 30; min-width: min(200px, 100vw - 8px); max-width: calc(100vw - 8px); max-height: calc(100vh - 8px); overflow: auto; padding: 4px; border-radius: 5px; outline: 0; background: var(--vscode-menu-background); color: var(--vscode-menu-foreground); border: 1px solid var(--vscode-menu-border, var(--border)); box-shadow: 0 2px 8px var(--vscode-widget-shadow); }
 .menu-item { display: block; width: 100%; padding: 3px 16px; text-align: left; border-radius: 3px; overflow-wrap: anywhere; }

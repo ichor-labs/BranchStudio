@@ -203,6 +203,15 @@ export class Git {
     };
   }
 
+  /** Compares the files of two commits directly; their common history does not matter. */
+  async compare(base: string, target: string): Promise<{ base: Commit; compare: Commit; files: FileChange[] }> {
+    const commit = async (hash: string) => (await this.history({ tips: [hash], limit: 1 })).commits[0];
+    const [from, to, files] = await Promise.all([
+      commit(base), commit(target), this.read('diff-tree', '-r', '-M', '--name-status', '-z', base, target)
+    ]);
+    return { base: from, compare: to, files: parseNameStatus(files) };
+  }
+
   async isValidBranchName(name: string): Promise<boolean> {
     return (await this.tryRead('check-ref-format', '--branch', name)) === name;
   }

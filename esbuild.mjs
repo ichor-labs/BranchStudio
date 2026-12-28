@@ -27,7 +27,7 @@ if (process.argv.includes('--tests')) {
     },
     {
       ...common,
-      entryPoints: { sidebar: 'src/webview/sidebarPage.ts', history: 'src/webview/historyPage.ts', style: 'src/webview/style.css' },
+      entryPoints: { sidebar: 'src/webview/sidebarPage.ts', history: 'src/webview/historyPage.ts', compare: 'src/webview/comparePage.ts', style: 'src/webview/style.css' },
       outdir: 'dist',
       platform: 'browser',
       format: 'iife',

@@ -1,16 +1,17 @@
-import { randomBytes } from 'node:crypto';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { Actions } from './actions';
+import { CompareWindow } from './compare';
+import { diffSides, openDiff, registerEmptyFiles } from './diff';
 import { FileIconProvider } from './fileIcons';
 import { Git, GitError } from './git';
 import type { ApiRepository, GitApi, GitExtension } from './gitApi';
-import type { Action, CommitDetails, Prefs, Snapshot, ToHost, ToWebview, View } from './shared/protocol';
+import { loadPage } from './page';
+import type { Action, CommitDetails, FileChange, Prefs, Snapshot, ToHost, ToWebview, View } from './shared/protocol';
 
 const PAGE = 400;
 const MAX_OUTGOING = 1000;
 const PREFS_KEY = 'branchStudio.prefs';
-const EMPTY_SCHEME = 'branch-studio-empty';
 
 interface Repo {
   api: ApiRepository;
@@ -46,6 +47,7 @@ export class Studio implements vscode.WebviewViewProvider, vscode.WebviewPanelSe
   private readonly disposables: vscode.Disposable[] = [];
   private readonly actions: Actions;
   private readonly fileIcons: FileIconProvider;
+  private readonly compareWindow: CompareWindow;
   private api?: GitApi;
   private sidebar?: Page;
   private tab?: Page & { panel: vscode.WebviewPanel };
@@ -65,21 +67,33 @@ export class Studio implements vscode.WebviewViewProvider, vscode.WebviewPanelSe
       post: m => (m.type === 'notice' ? this.notify(m.kind, m.text) : this.post(m)),
       refresh: () => this.refresh(),
       showHead: () => this.showHead(),
-      showTab: () => this.openTab(true)
+      showTab: () => this.openTab(true),
+      compare: (git, base, compare) => this.compareWindow.open(git, base, compare)
     });
     this.fileIcons = new FileIconProvider(line => output.appendLine(line));
+    this.compareWindow = new CompareWindow({
+      extensionUri: context.extensionUri,
+      fileIcons: this.fileIcons,
+      toGitUri: (uri, ref) => this.api!.toGitUri(uri, ref),
+      initMessage: () => this.initMessage(),
+      reportError: e => this.reportError(e)
+    });
     this.disposables.push(
+      this.compareWindow,
       // The Git extension is slow to notice changes made while the window is in the background.
       vscode.window.onDidChangeWindowState(e => {
         if (e.focused) this.scheduleRefresh();
       }),
       vscode.workspace.onDidChangeConfiguration(e => {
-        if (e.affectsConfiguration('branchStudio')) this.postInit(this.tab);
+        if (e.affectsConfiguration('branchStudio')) {
+          this.postInit(this.tab);
+          this.compareWindow.updateSettings();
+        }
         if (e.affectsConfiguration('workbench.iconTheme') || e.affectsConfiguration('files.associations')) this.updateFileIcons();
       }),
       vscode.window.onDidChangeActiveColorTheme(() => this.updateFileIcons()),
       vscode.extensions.onDidChange(() => this.updateFileIcons()),
-      vscode.workspace.registerTextDocumentContentProvider(EMPTY_SCHEME, { provideTextDocumentContent: () => '' })
+      registerEmptyFiles()
     );
   }
 
@@ -183,10 +197,8 @@ export class Studio implements vscode.WebviewViewProvider, vscode.WebviewPanelSe
   }
 
   private load(page: Page, name: 'sidebar' | 'history'): void {
-    const { webview } = page;
-    webview.options = { enableScripts: true, localResourceRoots: [vscode.Uri.joinPath(this.context.extensionUri, 'dist')] };
-    webview.onDidReceiveMessage((m: ToHost) => this.onMessage(m, page).catch(e => this.reportError(e)));
-    webview.html = this.html(webview, name);
+    page.webview.onDidReceiveMessage((m: ToHost) => this.onMessage(m, page).catch(e => this.reportError(e)));
+    loadPage(page.webview, this.context.extensionUri, name);
   }
 
   private post(message: ToWebview, page?: Page): void {
@@ -217,10 +229,13 @@ export class Studio implements vscode.WebviewViewProvider, vscode.WebviewPanelSe
     return this.context.globalState.get<Prefs>(PREFS_KEY, {});
   }
 
-  private postInit(page?: Page): void {
-    if (!page?.ready) return;
+  private initMessage(): ToWebview {
     const dateFormat = vscode.workspace.getConfiguration('branchStudio').get('dateFormat', 'dd/MM/yyyy h:mm:ss tt');
-    this.post({ type: 'init', prefs: this.prefs, dateFormat }, page);
+    return { type: 'init', prefs: this.prefs, dateFormat };
+  }
+
+  private postInit(page?: Page): void {
+    if (page?.ready) this.post(this.initMessage(), page);
   }
 
   private async onMessage(m: ToHost, page: Page): Promise<void> {
@@ -281,6 +296,7 @@ export class Studio implements vscode.WebviewViewProvider, vscode.WebviewPanelSe
   private updateFileIcons(): void {
     this.fileIcons.reset();
     void this.postDetails();
+    void this.compareWindow.updateFileIcons();
   }
 
   private async runAction(action: Action): Promise<void> {
@@ -450,49 +466,21 @@ export class Studio implements vscode.WebviewViewProvider, vscode.WebviewPanelSe
 
   // --- Diffs ----------------------------------------------------------------
 
-  /** Both sides of a changed file; a side is undefined when the file does not exist there. */
-  private fileUris(repo: Repo, details: CommitDetails, index: number) {
-    const file = details.files[index];
-    const uri = vscode.Uri.file(path.join(repo.root, file.path));
-    const oldUri = vscode.Uri.file(path.join(repo.root, file.oldPath ?? file.path));
-    return {
-      uri,
-      left: file.status === 'A' || !details.parents.length ? undefined : this.api!.toGitUri(oldUri, details.parents[0]),
-      right: file.status === 'D' ? undefined : this.api!.toGitUri(uri, details.hash)
-    };
+  private sides(repo: Repo, details: CommitDetails, file: FileChange) {
+    return diffSides(this.api!, repo.root, file, details.parents[0], details.hash);
   }
 
   private async openFile(repo: Repo, details: CommitDetails, index: number): Promise<void> {
-    if (!details.files[index]) return;
-    const { uri, left, right } = this.fileUris(repo, details, index);
-    const empty = uri.with({ scheme: EMPTY_SCHEME });
-    const title = `${path.basename(uri.fsPath)} (${details.hash.slice(0, 8)})`;
-    await vscode.commands.executeCommand('vscode.diff', left ?? empty, right ?? empty, title, { preview: true });
+    const file = details.files[index];
+    if (file) await openDiff(this.sides(repo, details, file), details.hash.slice(0, 8), { preview: true });
   }
 
   private async openAll(repo: Repo, details: CommitDetails): Promise<void> {
-    const resources = details.files.map((_, i) => {
-      const { uri, left, right } = this.fileUris(repo, details, i);
+    const resources = details.files.map(file => {
+      const { uri, left, right } = this.sides(repo, details, file);
       return [uri, left, right];
     });
     await vscode.commands.executeCommand('vscode.changes', `${details.hash.slice(0, 8)} ${details.subject}`, resources);
-  }
-
-  private html(webview: vscode.Webview, name: 'sidebar' | 'history'): string {
-    const uri = (file: string) => webview.asWebviewUri(vscode.Uri.joinPath(this.context.extensionUri, 'dist', file));
-    const nonce = randomBytes(16).toString('hex');
-    return `<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource}; font-src ${webview.cspSource} data:; img-src data:; script-src 'nonce-${nonce}'">
-  <link rel="stylesheet" href="${uri('style.css')}">
-  <title>Branch Studio</title>
-</head>
-<body class="${name}-page" data-vscode-context='{"preventDefaultContextMenuItems": true}'>
-  <script nonce="${nonce}" src="${uri(`${name}.js`)}"></script>
-</body>
-</html>`;
   }
 }
 

@@ -1,6 +1,5 @@
 import { buildFileTree, MAX_FILES, type FileFolder } from '../shared/fileTree';
-import type { CommitDetails, FileChange, FileIcon, FileIcons } from '../shared/protocol';
-import { send } from './app';
+import type { FileChange, FileIcon, FileIcons } from '../shared/protocol';
 import { h, icon } from './dom';
 
 const STATUS: Record<FileChange['status'], string> = {
@@ -9,11 +8,13 @@ const STATUS: Record<FileChange['status'], string> = {
 
 type Row = { depth: number; parent?: number } & ({ folder: FileFolder; expanded: boolean } | { entry: FileFolder['files'][number] });
 
-/** The changed files of a commit, by folder. */
+/** Changed files, by folder. */
 export class FileTree {
   readonly element = h('div', { className: 'file-tree', role: 'tree', tabIndex: 0, ariaLabel: 'Changed files' });
+  /** Opens the file at a position in the list given to `show`. */
+  onOpen: (index: number) => void = () => {};
   private root?: FileFolder;
-  private hash = '';
+  private id = '';
   private icons?: FileIcons;
   private folderIcons = new Map<string, [closed: number, open: number]>();
   private readonly collapsed = new Set<string>();
@@ -24,18 +25,28 @@ export class FileTree {
     this.element.addEventListener('keydown', e => this.onKey(e));
   }
 
-  show(details: CommitDetails, icons?: FileIcons): void {
-    // The same commit comes again when the icon theme changes.
-    if (details.hash !== this.hash) {
+  /** `id` stands for what the files belong to, such as a commit. */
+  show(id: string, files: FileChange[], icons?: FileIcons): void {
+    // The same files come again when the icon theme changes.
+    if (id !== this.id) {
       this.collapsed.clear();
       this.focused = 0;
     }
-    this.hash = details.hash;
-    this.root = buildFileTree(details.files.slice(0, MAX_FILES));
+    this.id = id;
+    this.root = buildFileTree(files.slice(0, MAX_FILES));
     this.icons = icons;
     this.folderIcons = new Map(icons?.folders.map(([path, closed, open]) => [path, [closed, open]]));
     icons?.fonts.forEach(loadFont);
     this.render();
+  }
+
+  /** Selects and opens the first file. */
+  openFirst(): void {
+    const index = this.rows.findIndex(r => 'entry' in r);
+    if (index < 0) return;
+    this.focused = index;
+    this.markFocus();
+    this.activate(this.rows[index]);
   }
 
   private render(): void {
@@ -93,7 +104,7 @@ export class FileTree {
 
   private activate(row: Row): void {
     if ('folder' in row) this.toggle(row.folder.path);
-    else send({ type: 'openFile', hash: this.hash, index: row.entry.index });
+    else this.onOpen(row.entry.index);
   }
 
   private toggle(path: string): void {

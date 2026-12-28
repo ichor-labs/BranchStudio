@@ -241,6 +241,8 @@ export function branchMenu(branch: Branch): MenuItem[] {
     { label: `Merge into '${current}'...`, run: run('merge'), disabled: isHead || busy },
     { label: `Rebase '${current}' onto This...`, run: run('rebase'), disabled: isHead || busy },
     'separator',
+    { label: `Compare with '${current}'`, run: run('compare'), disabled: isHead || !snapshot!.head.hash },
+    'separator',
     { label: 'Fetch', run: run('fetch') }
   ];
   if (local) {

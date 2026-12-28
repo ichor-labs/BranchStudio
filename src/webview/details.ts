@@ -34,7 +34,8 @@ export class Details {
 
     const person = (label: string, name: string, email: string, date: number) => h('div', { className: 'details-person' },
       h('span', { className: 'muted' }, label), ` ${name} <${email}>, ${formatDate(date, app.dateFormat)}`);
-    this.tree.show(d, icons);
+    this.tree.onOpen = index => send({ type: 'openFile', hash: d.hash, index });
+    this.tree.show(d.hash, d.files, icons);
     const files = h('div', { className: 'details-files' },
       h('div', { className: 'details-files-header' },
         `Changes (${d.files.length})`,

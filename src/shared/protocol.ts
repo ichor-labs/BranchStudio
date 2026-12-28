@@ -83,6 +83,20 @@ export interface CommitDetails extends Commit {
   files: FileChange[];
 }
 
+export interface ComparedBranch {
+  name: string;
+  /** The last commit of the branch when it was compared. */
+  commit: Commit;
+}
+
+/** The differences between the files of two branches, whatever commits led to them. */
+export interface Comparison {
+  base: ComparedBranch;
+  compare: ComparedBranch;
+  /** What changes from `base` to `compare`. */
+  files: FileChange[];
+}
+
 /** One icon of a file icon theme: an image, a mask filled with the text colour, or a character of a font. */
 export interface FileIcon {
   image?: string;
@@ -116,7 +130,7 @@ export interface Prefs {
 
 export type ActionName =
   | 'fetch' | 'fetchPrune' | 'pull' | 'push' | 'forcePush' | 'sync'
-  | 'checkout' | 'newBranch' | 'merge' | 'rebase' | 'rename' | 'delete'
+  | 'checkout' | 'newBranch' | 'merge' | 'rebase' | 'rename' | 'delete' | 'compare'
   | 'cherryPick' | 'revert' | 'reset' | 'checkoutCommit'
   | 'continue' | 'skip' | 'abort' | 'resolve'
   | 'copy' | 'showLog';
@@ -146,6 +160,10 @@ export type ToHost =
   | { type: 'details'; hash: string }
   | { type: 'openFile'; hash: string; index: number }
   | { type: 'openAll'; hash: string }
+  /** From the comparison: `index` is a position in its files. */
+  | { type: 'openCompared'; index: number }
+  | { type: 'openAllCompared' }
+  | { type: 'switchCompared' }
   | { type: 'action'; action: Action }
   /** Only the preferences that changed. */
   | { type: 'prefs'; prefs: Prefs };
@@ -164,6 +182,7 @@ export type ToWebview =
     }
   /** `icons` is missing when there is no file icon theme to use. */
   | { type: 'details'; details: CommitDetails; icons?: FileIcons }
+  | { type: 'comparison'; comparison: Comparison; icons?: FileIcons }
   | { type: 'busy'; label?: string }
   | { type: 'loading'; loading: boolean }
   | { type: 'notice'; kind: 'info' | 'warning' | 'error'; text: string };

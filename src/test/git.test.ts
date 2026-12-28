@@ -92,6 +92,38 @@ describe('Git on a real repository', () => {
     assert.deepEqual((await git.details(h.merge)).files, [{ status: 'A', path: 'b.txt' }]);
   });
 
+  test('compare looks at the files of two branches, not at their commits', async () => {
+    run('switch', '-c', 'one', h.base);
+    writeFileSync(path.join(dir, 'moved.txt'), 'a line that stays the same\n'.repeat(5));
+    commit('changed.txt', 'before\n', 'first way');
+    const one = commit('only-one.txt', 'one\n', 'first way, continued');
+    run('switch', '-c', 'same', h.base);
+    writeFileSync(path.join(dir, 'moved.txt'), 'a line that stays the same\n'.repeat(5));
+    writeFileSync(path.join(dir, 'only-one.txt'), 'one\n');
+    const same = commit('changed.txt', 'before\n', 'second way');
+    const equal = await git.compare(one, same);
+    assert.deepEqual([equal.base.hash, equal.compare.subject, equal.files], [one, 'second way', []]);
+
+    run('rm', '-q', 'only-one.txt');
+    run('mv', 'moved.txt', 'new name.txt');
+    writeFileSync(path.join(dir, 'ახალი.txt'), 'something else\n');
+    const other = commit('changed.txt', 'after\n', 'different code');
+    const byPath = async (from: string, to: string) => (await git.compare(from, to)).files.sort((a, b) => (a.path < b.path ? -1 : 1));
+    assert.deepEqual(await byPath(one, other), [
+      { status: 'M', path: 'changed.txt' },
+      { status: 'R', oldPath: 'moved.txt', path: 'new name.txt' },
+      { status: 'D', path: 'only-one.txt' },
+      { status: 'A', path: 'ახალი.txt' }
+    ]);
+    assert.deepEqual(await byPath(other, one), [
+      { status: 'M', path: 'changed.txt' },
+      { status: 'R', oldPath: 'new name.txt', path: 'moved.txt' },
+      { status: 'A', path: 'only-one.txt' },
+      { status: 'D', path: 'ახალი.txt' }
+    ]);
+    run('switch', 'main');
+  });
+
   test('a conflicted merge is reported and can be aborted', async () => {
     run('switch', '-c', 'left', h.base);
     commit('ტექსტი.txt', 'left\n', 'left');

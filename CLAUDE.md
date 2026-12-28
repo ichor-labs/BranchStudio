@@ -25,11 +25,13 @@ There is no linter. Neither `build` nor `test` type-checks (esbuild only strips 
 
 ## Architecture
 
-### Host and two webview pages
+### Host and webview pages
 
 `Studio` (`src/studio.ts`) owns all shared state and serves two independent webviews: the Branches view (`webview/sidebarPage.ts` + `tree.ts`) and the history tab (`webview/historyPage.ts` + `history.ts`, `details.ts`). Either can exist without the other, and a page only receives messages after it has sent `ready`.
 
 `src/shared/protocol.ts` is the contract (`ToHost` / `ToWebview`). State flows one way: a page sends `setView` or `action`, the host changes its state and posts `state` / `history` back. Pages do not edit `app.view` or `app.snapshot` themselves. Preferences are the exception: the pages own them and the host only stores them in `globalState`.
+
+A third page, the branch comparison (`webview/comparePage.ts`), belongs to `CompareWindow` (`src/compare.ts`), not to the shared state: it keeps the repository and the two commits it was opened with. It opens in a separate editor window, and the diffs are VS Code's own editors in the group to its left. The layout commands it uses act on the window that has the focus, so focus the panel first. `src/diff.ts` and `src/page.ts` hold what it shares with `Studio`.
 
 ### Refresh and history loading
 

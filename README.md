@@ -11,7 +11,8 @@ If you moved from Visual Studio to VS Code and miss the Manage Branches window, 
 - **The branch tree.** Click a branch to read its history without checking it out; double-click to check it out. Local branches without a remote branch have a gray icon.
 - **Incoming and outgoing commits.** They have their own sections, so you see what a pull brings in and what a push sends.
 - **The commit graph.** Show one branch, several, or all of them, with labels for branches and tags. Filter by message, author or commit ID.
-- **Branch menu.** Checkout, new branch, merge, rebase, fetch, pull, push, rename and delete.
+- **Branch comparison.** Right-click a branch and choose **Compare with** to see every file that differs from your current branch, in a window of its own. It compares the code, not the commits: branches with different commits but the same code have no differences.
+- **Branch menu.** Checkout, new branch, compare, merge, rebase, fetch, pull, push, rename and delete.
 - **Commit menu.** New branch, checkout, cherry-pick, revert and reset.
 - **Commit details.** The full message and a tree of the changed files. Click a file to see its diff.
 

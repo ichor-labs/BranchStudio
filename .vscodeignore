@@ -6,5 +6,6 @@
 !dist/extension.js
 !dist/sidebar.js
 !dist/history.js
+!dist/compare.js
 !dist/style.css
 !dist/codicon.ttf

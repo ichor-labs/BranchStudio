@@ -10,6 +10,8 @@ interface Host {
   showHead(): Promise<void>;
   /** Brings up the history tab, where the banner for a stopped merge or rebase is. */
   showTab(): void;
+  /** Shows how the files of `compare` differ from those of `base`. */
+  compare(git: Git, base: { name: string; hash: string }, compare: { name: string; hash: string }): Promise<void>;
 }
 
 interface Context {
@@ -54,6 +56,7 @@ export class Actions {
         case 'checkout': return this.checkout(c, branch);
         case 'merge': return this.merge(c, branch);
         case 'rebase': return this.rebase(c, branch);
+        case 'compare': return this.compare(c, branch);
         case 'rename': return this.rename(c, branch);
         case 'delete': return branch.kind === 'local' ? this.deleteLocal(c, branch) : this.deleteRemote(c, branch);
       }
@@ -345,6 +348,11 @@ export class Actions {
     await this.busyWhile(`Rebasing onto ${branch.name}`, async () => {
       if (await this.mayConflict(c, () => c.git.run('rebase', branch.ref))) this.info(`Rebased '${c.current}' onto '${branch.name}'.`);
     });
+  }
+
+  private async compare({ git, snapshot, current }: Context, branch: Branch): Promise<void> {
+    const { hash } = snapshot.head;
+    if (hash) await this.host.compare(git, { name: current, hash }, branch);
   }
 
   // --- Commits --------------------------------------------------------------
