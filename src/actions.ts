@@ -38,6 +38,7 @@ export class Actions {
 
     switch (action.name) {
       case 'copy': return void vscode.env.clipboard.writeText(action.text ?? '');
+      case 'copyMessage': return hash ? void vscode.env.clipboard.writeText(await git.message(hash)) : undefined;
       case 'showLog': return this.output.show();
       case 'resolve': return void vscode.commands.executeCommand('workbench.view.scm');
       case 'fetch': return this.fetch(c, branch, false);
@@ -106,11 +107,13 @@ export class Actions {
 
   /** Runs a command that may stop on conflicts. The banner reports those, so they are not an error. */
   private async mayConflict({ git, api }: Context, work: () => Promise<unknown>): Promise<boolean> {
+    const before = await git.conflictState();
     try {
       await work();
       return true;
     } catch (e) {
-      if (!(await git.operation())?.conflicts) throw e;
+      const after = await git.conflictState();
+      if (!after || after === before) throw e; // git refused to start, for example because of earlier conflicts
       this.host.showTab();
       return false;
     } finally {
@@ -143,7 +146,7 @@ export class Actions {
     );
   }
 
-  /** Returns false when the pull stopped on conflicts or could not be done. */
+  /** Returns false when the pull stopped on conflicts, was cancelled or could not be done. */
   private async pullBranch(c: Context, branch: Branch): Promise<boolean> {
     const { git, api, snapshot } = c;
     if (!branch.upstream) {
@@ -152,6 +155,7 @@ export class Actions {
     }
     const before = branch.hash;
     let finished = true;
+    let cancelled = false;
     if (branch.ref === snapshot.head.ref) {
       finished = await this.mayConflict(c, async () => {
         try {
@@ -162,17 +166,24 @@ export class Actions {
           const choice = await vscode.window.showWarningMessage(
             `'${branch.name}' and its upstream have diverged. How should they be combined?`, { modal: true }, 'Merge', 'Rebase'
           );
-          if (!choice) return;
+          if (!choice) {
+            cancelled = true;
+            return;
+          }
           await git.run(choice === 'Merge' ? 'merge' : 'rebase', branch.upstream!.replace('refs/remotes/', ''));
         }
       });
+      if (cancelled) return false;
     } else {
       try {
         await api.fetch({ remote: branch.upstreamRemote!, ref: `${branch.upstreamRemoteRef}:${branch.ref}` });
       } catch (e) {
         if (!/non-fast-forward/.test(errorOutput(e))) throw e;
-        this.error(`'${branch.name}' has diverged from its upstream. Check it out to pull.`);
-        return false;
+        // Git also refuses when the branch is only ahead. The fetch did update the upstream.
+        if (!(await git.isAncestor(branch.upstream, branch.ref))) {
+          this.error(`'${branch.name}' has diverged from its upstream. Check it out to pull.`);
+          return false;
+        }
       }
     }
     if (finished) {
@@ -200,20 +211,23 @@ export class Actions {
   }
 
   private async pushBranch({ api }: Context, branch: Branch, force?: ForcePushMode): Promise<void> {
+    const { remote, ref } = pushTarget(branch);
     try {
-      await api.push(branch.upstreamRemote!, `${branch.ref}:${branch.upstreamRemoteRef}`, false, force);
+      await api.push(remote, `${branch.ref}:${ref}`, false, force);
     } catch (e) {
       if (force !== undefined || !/\[rejected\]/.test(errorOutput(e))) throw e;
-      return this.error(`Push rejected: the remote has commits that '${branch.name}' does not. Pull first, then push again.`);
+      const advice = branch.push ? '' : ' Pull first, then push again.'; // a pull gets the commits of the upstream only
+      return this.error(`Push rejected: ${remote} has commits that '${branch.name}' does not.${advice}`);
     }
-    this.info(`Pushed '${branch.name}' to ${branch.upstreamRemote}.`);
+    this.info(`Pushed '${branch.name}' to ${remote}.`);
   }
 
   private async forcePush(c: Context, branch: Branch): Promise<void> {
     if (!branch.upstream) return;
+    const dropped = branch.push ? 'drops the commits that your branch does not have' : `drops ${branch.behind} commit(s) from it`;
     const ok = await this.confirm(
-      `Force push '${branch.name}' to ${branch.upstreamRemote}?`, 'Force Push',
-      `This replaces the remote branch and drops ${branch.behind} commit(s) from it. It stops if the remote changed since your last fetch.`
+      `Force push '${branch.name}' to ${pushTarget(branch).remote}?`, 'Force Push',
+      `This replaces the remote branch and ${dropped}. It stops if the remote changed since your last fetch.`
     );
     if (ok) await this.busyWhile(`Force pushing ${branch.name}`, () => this.pushBranch(c, branch, ForcePushMode.ForceWithLease));
   }
@@ -252,7 +266,9 @@ export class Actions {
           stash, migrate
         );
         if (!choice) return;
-        await git.run('stash', 'push', '--include-untracked', '-m', `Before checkout of ${label}`);
+        // Leave untracked files alone, as the checkout does, unless they are in the way.
+        const untracked = /untracked working tree files/i.test(errorOutput(e)) ? ['--include-untracked'] : [];
+        await git.run('stash', 'push', ...untracked, '-m', `Before checkout of ${label}`);
         try {
           await git.run('switch', ...args);
         } catch (failed) {
@@ -262,7 +278,10 @@ export class Actions {
         if (choice === stash) this.info('Your local changes are in the latest stash.');
         else {
           try {
-            await git.run('stash', 'pop');
+            await git.run('stash', 'pop', '--index').catch(failed => {
+              if (!/try without --index/i.test(errorOutput(failed))) throw failed;
+              return git.run('stash', 'pop'); // what was staged does not apply here
+            });
           } catch {
             this.error('Your changes could not be applied cleanly to this branch. They are still in the latest stash.');
           }
@@ -405,6 +424,7 @@ export class Actions {
     const operation = await c.git.operation();
     if (!operation) return this.host.refresh();
     const { kind } = operation;
+    if (step === 'skip' && !(await this.confirm(`Skip this commit of the ${kind}?`, 'Skip', 'The commit is left out, and conflict resolutions made for it are lost.'))) return;
     if (step === 'abort' && !(await this.confirm(`Abort the ${kind}?`, 'Abort', 'Conflict resolutions made so far are lost.'))) return;
     await this.busyWhile(`${kind}: ${step}`, async () => {
       if (await this.mayConflict(c, () => c.git.run(kind, `--${step}`))) {
@@ -412,6 +432,10 @@ export class Actions {
       }
     });
   }
+}
+
+function pushTarget(branch: Branch): { remote: string; ref: string } {
+  return branch.push ?? { remote: branch.upstreamRemote!, ref: branch.upstreamRemoteRef! };
 }
 
 /** Everything git printed; errors of the Git extension carry the same fields as ours. */

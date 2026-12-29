@@ -109,7 +109,8 @@ export class CompareWindow implements vscode.Disposable {
       return this.postComparison();
     }
     if (!this.current) return;
-    const { git, comparison: { base, compare, files } } = this.current;
+    const { git, comparison } = this.current;
+    const { base, compare, files } = comparison;
     switch (m.type) {
       case 'switchCompared':
         return this.open(git, { name: compare.name, hash: compare.commit.hash }, { name: base.name, hash: base.commit.hash });
@@ -117,36 +118,40 @@ export class CompareWindow implements vscode.Disposable {
         const file = files[m.index];
         if (!file) return;
         const viewColumn = await this.diffColumn();
+        if (viewColumn === undefined) return;
         const label = `${base.commit.hash.slice(0, 8)} ↔ ${compare.commit.hash.slice(0, 8)}`;
-        return openDiff(this.sides(file), label, { preview: true, preserveFocus: true, viewColumn });
+        return openDiff(this.sides(git, comparison, file), label, { preview: true, preserveFocus: true, viewColumn });
       }
       case 'openAllCompared': {
         const resources = files.map(file => {
-          const { uri, left, right } = this.sides(file);
+          const { uri, left, right } = this.sides(git, comparison, file);
           return [uri, left, right];
         });
         // Unlike `vscode.diff`, `vscode.changes` always opens in the active group.
-        await this.diffColumn();
+        if ((await this.diffColumn()) === undefined) return;
         await vscode.commands.executeCommand('workbench.action.focusLeftGroup');
         await vscode.commands.executeCommand('vscode.changes', `${base.name} ↔ ${compare.name}`, resources);
       }
     }
   }
 
-  private sides(file: FileChange) {
-    const { git, comparison: { base, compare } } = this.current!;
+  private sides(git: Git, { base, compare }: Comparison, file: FileChange) {
     return diffSides(this.host, git.root, file, base.commit.hash, compare.commit.hash);
   }
 
-  /** The column to the left of the panel, which is created again when the user closed it. */
-  private async diffColumn(): Promise<vscode.ViewColumn> {
-    this.panel!.reveal(); // the layout commands act on the window that has the focus
+  /** The column to the left of the panel, which is created again when the user closed it. Undefined when the panel is gone. */
+  private async diffColumn(): Promise<vscode.ViewColumn | undefined> {
+    const { panel } = this;
+    if (!panel) return undefined;
+    panel.reveal(); // the layout commands act on the window that has the focus
     const layout = await vscode.commands.executeCommand<{ groups: unknown[] }>('vscode.getEditorLayout');
+    if (panel !== this.panel) return undefined; // closed in the meantime
     if (layout.groups.length < 2) {
       await vscode.commands.executeCommand('workbench.action.newGroupLeft');
       await this.arrange();
-      this.panel!.reveal();
+      if (panel !== this.panel) return undefined;
+      panel.reveal();
     }
-    return Math.max(vscode.ViewColumn.One, (this.panel!.viewColumn ?? vscode.ViewColumn.Two) - 1);
+    return Math.max(vscode.ViewColumn.One, (panel.viewColumn ?? vscode.ViewColumn.Two) - 1);
   }
 }

@@ -218,7 +218,10 @@ export class History {
     }, icon(closed ? 'chevron-right' : 'chevron-down'));
     row.append(toggle);
     if (id === 'incoming') {
-      toggle.append(branch!.upstream ? `Incoming (${branch!.behind})` : branch!.gone ? 'Incoming (upstream was deleted)' : 'Incoming (no upstream)');
+      // The list is shorter than `behind` when it is filtered, follows first parents or is very long.
+      const shown = this.incoming?.length ?? 0;
+      const count = shown < branch!.behind ? `${shown} of ${branch!.behind}` : branch!.behind;
+      toggle.append(branch!.upstream ? `Incoming (${count})` : branch!.gone ? 'Incoming (upstream was deleted)' : 'Incoming (no upstream)');
       row.append(
         link('Fetch', 'Download new commits without changing your branches', () => act({ name: 'fetch', ref: branch!.ref })),
         h('span', { className: 'divider' }),
@@ -299,12 +302,18 @@ export class History {
     if (e.target !== this.element) return;
     const current = this.rows.findIndex(r => 'commit' in r && r.commit.hash === this.selected);
     const page = Math.max(1, Math.floor(this.element.clientHeight / ROW) - 2);
-    const step = { ArrowDown: 1, ArrowUp: -1, PageDown: page, PageUp: -page }[e.key];
+    const all = this.rows.length;
+    const step = { ArrowDown: 1, ArrowUp: -1, PageDown: page, PageUp: -page, Home: -all, End: all }[e.key];
     if (step) {
       const direction = Math.sign(step);
-      let index = Math.max(0, Math.min(this.rows.length - 1, current + step));
-      while (this.rows[index] && 'section' in this.rows[index]) index += direction;
-      this.select(index);
+      const start = Math.max(0, Math.min(all - 1, current + step));
+      const find = (index: number, by: number) => {
+        while (this.rows[index] && 'section' in this.rows[index]) index += by;
+        return index;
+      };
+      const index = find(start, direction);
+      // Past a section at the very top or bottom there is nothing, so take the commit before it.
+      this.select(this.rows[index] ? index : find(start, -direction));
     } else if (e.key === 'ContextMenu' && current >= 0) {
       const row = this.rows[current] as Extract<Row, { commit: Commit }>;
       const box = this.element.getBoundingClientRect();
@@ -328,7 +337,7 @@ function commitMenu(commit: Commit): MenuItem[] {
     { label: `Reset '${current}' to Here...`, run: run('reset'), disabled: busy },
     'separator',
     { label: 'Copy Commit ID', run: () => act({ name: 'copy', text: commit.hash }) },
-    { label: 'Copy Message', run: () => act({ name: 'copy', text: commit.subject }) }
+    { label: 'Copy Message', run: run('copyMessage') }
   ];
 }
 

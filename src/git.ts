@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import * as path from 'node:path';
 import type {
   Branch, Commit, CommitDetails, FileChange, FilterScope, Operation, OperationKind, Snapshot, Tag
@@ -22,6 +22,8 @@ export interface LogOptions {
   dateOrder?: boolean;
   filter?: string;
   filterScope?: FilterScope;
+  /** Stops git and rejects the promise. */
+  signal?: AbortSignal;
 }
 
 const LOG_FORMAT = '%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%s';
@@ -37,7 +39,8 @@ export class Git {
   ) {}
 
   private spawn(args: string[], readOnly: boolean) {
-    return spawn(this.gitPath, args, {
+    // With log.showSignature, git prints lines about the signature before each commit.
+    return spawn(this.gitPath, ['-c', 'log.showSignature=false', ...args], {
       cwd: this.root,
       windowsHide: true,
       env: {
@@ -102,7 +105,7 @@ export class Git {
       this.remotes(),
       this.read(
         'for-each-ref',
-        '--format=%(refname)%00%(objectname)%00%(*objectname)%00%(symref)%00%(upstream)%00%(upstream:remotename)%00%(upstream:remoteref)%00%(upstream:track,nobracket)',
+        '--format=%(refname)%00%(objectname)%00%(*objectname)%00%(symref)%00%(upstream)%00%(upstream:remotename)%00%(upstream:remoteref)%00%(upstream:track,nobracket)%00%(push:remotename)%00%(push:remoteref)',
         'refs/heads', 'refs/remotes', 'refs/tags'
       ),
       this.operation()
@@ -114,9 +117,15 @@ export class Git {
     return (await this.read('remote')).split('\n').filter(Boolean);
   }
 
+  private getGitDir(): Promise<string> {
+    return (this.gitDir ??= this.read('rev-parse', '--absolute-git-dir').then(s => s.trim(), e => {
+      this.gitDir = undefined; // try again next time
+      throw e;
+    }));
+  }
+
   async operation(): Promise<Operation | undefined> {
-    this.gitDir ??= this.read('rev-parse', '--absolute-git-dir').then(s => s.trim());
-    const dir = await this.gitDir;
+    const dir = await this.getGitDir();
     const has = (name: string) => existsSync(path.join(dir, name));
     let kind: OperationKind | undefined;
     // A rebase that stops on a conflict can leave CHERRY_PICK_HEAD behind, so check it first.
@@ -129,9 +138,36 @@ export class Git {
     return { kind, conflicts: unmerged.split('\0').filter(Boolean).length };
   }
 
+  /**
+   * Identifies the conflicts that the operation in progress stopped on; undefined without any.
+   * It tells new conflicts from old ones, also when two steps of a rebase conflict in the same file.
+   */
+  async conflictState(): Promise<string | undefined> {
+    const operation = await this.operation();
+    if (!operation?.conflicts) return undefined;
+    const dir = await this.getGitDir();
+    const step = ['rebase-merge/msgnum', 'rebase-apply/next', 'MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD'].map(name => {
+      const file = path.join(dir, name);
+      return existsSync(file) ? readFileSync(file, 'utf8') : '';
+    });
+    return JSON.stringify([operation.kind, step, await this.read('ls-files', '--unmerged', '-z')]);
+  }
+
+  async isAncestor(ancestor: string, descendant: string): Promise<boolean> {
+    try {
+      await this.read('merge-base', '--is-ancestor', ancestor, descendant);
+      return true;
+    } catch (e) {
+      if (e instanceof GitError && e.exitCode === 1) return false;
+      throw e;
+    }
+  }
+
   /** Reads `limit` commits; stops git as soon as there are enough. */
   history(options: LogOptions): Promise<{ commits: Commit[]; hasMore: boolean }> {
     if (!options.tips.length) return Promise.resolve({ commits: [], hasMore: false });
+    const { signal } = options;
+    if (signal?.aborted) return Promise.reject(signal.reason);
     const skip = options.skip ?? 0;
     const matches = createFilter(options.filter, options.filterScope);
     const args = ['log', '-z', '--stdin', `--format=${LOG_FORMAT}${matches ? '%x1f%b' : ''}`,
@@ -147,6 +183,18 @@ export class Git {
       let stderr = '';
       let done = false;
 
+      const stop = () => {
+        done = true;
+        child.kill();
+        // On Windows git.exe can be a wrapper. The real git outlives it, and stops when nobody reads its output.
+        child.stdout.destroy();
+      };
+      const abort = () => {
+        stop();
+        reject(signal!.reason);
+      };
+      signal?.addEventListener('abort', abort);
+
       const take = (record: string) => {
         if (done || !record) return;
         const fields = record.split('\x1f');
@@ -157,8 +205,7 @@ export class Git {
           return;
         }
         if (commits.length === options.limit) {
-          done = true;
-          child.kill();
+          stop();
           resolve({ commits, hasMore: true });
           return;
         }
@@ -174,6 +221,7 @@ export class Git {
       child.stdin.on('error', () => {}); // git may exit before it reads everything
       child.on('error', reject);
       child.on('close', code => {
+        signal?.removeEventListener('abort', abort);
         if (done) return;
         if (code !== 0) return reject(new GitError(args, code, '', stderr));
         take(buffer);
@@ -210,6 +258,10 @@ export class Git {
       commit(base), commit(target), this.read('diff-tree', '-r', '-M', '--name-status', '-z', base, target)
     ]);
     return { base: from, compare: to, files: parseNameStatus(files) };
+  }
+
+  async message(hash: string): Promise<string> {
+    return (await this.read('show', '-s', '--format=%B', hash, '--')).trim();
   }
 
   async isValidBranchName(name: string): Promise<boolean> {
@@ -250,15 +302,21 @@ export function parseRefs(output: string, remotes: string[]): { branches: Branch
   const byLength = [...remotes].sort((a, b) => b.length - a.length);
   for (const line of output.split('\n')) {
     if (!line) continue;
-    const [ref, hash, peeled, symref, upstream, upstreamRemote, upstreamRemoteRef, track] = line.split('\0');
+    const [ref, hash, peeled, symref, upstream, upstreamRemote, upstreamRemoteRef, track, pushRemote, pushRef] = line.split('\0');
     if (ref.startsWith('refs/heads/')) {
       const gone = track === 'gone';
+      // Git only fills in the ref to push to when the remote has a push refspec.
+      const push = {
+        remote: pushRemote || upstreamRemote,
+        ref: pushRef || (!pushRemote || pushRemote === upstreamRemote ? upstreamRemoteRef : ref)
+      };
+      const elsewhere = push.remote !== upstreamRemote || push.ref !== upstreamRemoteRef;
       branches.push({
         ref,
         name: ref.slice('refs/heads/'.length),
         kind: 'local',
         hash,
-        ...(upstream && !gone ? { upstream, upstreamRemote, upstreamRemoteRef } : {}),
+        ...(upstream && !gone ? { upstream, upstreamRemote, upstreamRemoteRef, ...(elsewhere ? { push } : {}) } : {}),
         ...(gone ? { gone } : {}),
         ahead: Number(/ahead (\d+)/.exec(track)?.[1] ?? 0),
         behind: Number(/behind (\d+)/.exec(track)?.[1] ?? 0)

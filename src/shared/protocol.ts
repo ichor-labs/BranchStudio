@@ -14,6 +14,8 @@ export interface Branch {
   /** The remote and ref on that remote that the upstream points to. */
   upstreamRemote?: string;
   upstreamRemoteRef?: string;
+  /** Where the configuration sends a push, when that is not the upstream (a fork, for example). */
+  push?: { remote: string; ref: string };
   /** The configured upstream no longer exists. */
   gone?: boolean;
   ahead: number;
@@ -133,7 +135,7 @@ export type ActionName =
   | 'checkout' | 'newBranch' | 'merge' | 'rebase' | 'rename' | 'delete' | 'compare'
   | 'cherryPick' | 'revert' | 'reset' | 'checkoutCommit'
   | 'continue' | 'skip' | 'abort' | 'resolve'
-  | 'copy' | 'showLog';
+  | 'copy' | 'copyMessage' | 'showLog';
 
 export interface Action {
   name: ActionName;

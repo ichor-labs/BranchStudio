@@ -12,6 +12,7 @@ import type { Action, CommitDetails, FileChange, Prefs, Snapshot, ToHost, ToWebv
 const PAGE = 400;
 const MAX_OUTGOING = 1000;
 const PREFS_KEY = 'branchStudio.prefs';
+const HASH = /^([0-9a-f]{40}|[0-9a-f]{64})$/;
 
 interface Repo {
   api: ApiRepository;
@@ -56,7 +57,15 @@ export class Studio implements vscode.WebviewViewProvider, vscode.WebviewPanelSe
   private details?: CommitDetails;
   private detailsSeq = 0;
   private historySeq = 0;
-  private loadingMore = false;
+  /** Stops the git processes that read the history which `historySeq` stands for. */
+  private historyAbort = new AbortController();
+  /** The `historySeq` of the history on the page. */
+  private loadedSeq = -1;
+  /** The `historySeq` of the page of history being read. */
+  private loadingMoreSeq = -1;
+  /** The last state sent to every page. */
+  private postedState?: string;
+  private gitWarning?: Thenable<void>;
   private refreshing?: Promise<void>;
   private refreshAgain = false;
   private stale = false;
@@ -112,7 +121,10 @@ export class Studio implements vscode.WebviewViewProvider, vscode.WebviewPanelSe
       api = (await vscode.extensions.getExtension<GitExtension>('vscode.git')!.activate()).getAPI(1);
     } catch {
       // getAPI throws when `git.enabled` is false or git is not installed.
-      void vscode.window.showErrorMessage('Branch Studio needs the built-in Git extension. Check that Git is installed and "git.enabled" is on.');
+      // Each page connects; one message is enough for all of them.
+      this.gitWarning ??= vscode.window
+        .showErrorMessage('Branch Studio needs the built-in Git extension. Check that Git is installed and "git.enabled" is on.')
+        .then(() => (this.gitWarning = undefined));
       return undefined;
     }
     if (this.api) return this.api; // another call was faster
@@ -136,6 +148,7 @@ export class Studio implements vscode.WebviewViewProvider, vscode.WebviewPanelSe
 
   async newBranch(): Promise<void> {
     if (!this.repo?.snapshot) return this.open();
+    await this.refresh(); // the snapshot is not kept up to date while no page is visible
     await this.runAction({ name: 'newBranch' });
   }
 
@@ -190,7 +203,7 @@ export class Studio implements vscode.WebviewViewProvider, vscode.WebviewPanelSe
     panel.onDidDispose(() => {
       if (this.tab !== tab) return;
       this.tab = undefined;
-      this.historySeq++;
+      this.invalidateHistory();
       if (this.repo) Object.assign(this.repo, { signature: undefined, loaded: 0 });
     });
     this.load(tab, 'history');
@@ -268,7 +281,7 @@ export class Studio implements vscode.WebviewViewProvider, vscode.WebviewPanelSe
       case 'loadMore':
         return repo && this.loadMore(repo);
       case 'details': {
-        if (!repo) return;
+        if (!repo || !HASH.test(m.hash)) return;
         const seq = ++this.detailsSeq;
         const details = await repo.git.details(m.hash);
         if (repo !== this.repo || seq !== this.detailsSeq) return;
@@ -282,6 +295,7 @@ export class Studio implements vscode.WebviewViewProvider, vscode.WebviewPanelSe
         if (repo && this.details?.hash === m.hash) await this.openAll(repo, this.details);
         return;
       case 'action':
+        if (m.action.hash !== undefined && !HASH.test(m.action.hash)) return;
         return this.runAction(m.action);
     }
   }
@@ -322,7 +336,8 @@ export class Studio implements vscode.WebviewViewProvider, vscode.WebviewPanelSe
     this.repo = undefined;
     this.details = undefined;
     this.detailsSeq++;
-    this.historySeq++;
+    this.invalidateHistory();
+    this.post({ type: 'loading', loading: false }); // the load that was running does not report its end any more
     if (next) {
       const root = next.rootUri.fsPath;
       const { firstParent = false, dateOrder = false } = this.prefs;
@@ -342,15 +357,24 @@ export class Studio implements vscode.WebviewViewProvider, vscode.WebviewPanelSe
     this.refresh(true).catch(e => this.reportError(e));
   }
 
+  /** Sends the state to one page, or to all of them if it changed. */
   private postState(page?: Page): void {
     const repo = this.repo;
-    this.post({
+    const message: ToWebview = {
       type: 'state',
       repos: this.api!.repositories.map(r => ({ root: r.rootUri.fsPath, name: path.basename(r.rootUri.fsPath) })),
       root: repo?.root,
       snapshot: repo?.snapshot,
       view: repo?.view ?? { refs: [], all: false, firstParent: false, dateOrder: false, filter: '', filterScope: 'all' }
-    }, page);
+    };
+    if (page) {
+      this.postedState = undefined; // the pages may differ now
+      return this.post(message, page);
+    }
+    const state = JSON.stringify(message);
+    if (state === this.postedState) return;
+    this.postedState = state;
+    this.post(message);
   }
 
   // --- Refresh and history --------------------------------------------------
@@ -423,44 +447,59 @@ export class Studio implements vscode.WebviewViewProvider, vscode.WebviewPanelSe
     return JSON.stringify([repo.view, this.resolveTips(repo), this.upstream(repo)?.hash]);
   }
 
+  /** Drops the results of every history request that is still running, and stops their git processes. */
+  private invalidateHistory(): number {
+    this.historyAbort.abort();
+    this.historyAbort = new AbortController();
+    return ++this.historySeq;
+  }
+
   private async loadHistory(repo: Repo, limit: number): Promise<void> {
     if (!repo.snapshot || !this.tab?.ready) return;
-    const seq = ++this.historySeq;
+    const seq = this.invalidateHistory();
+    const { signal } = this.historyAbort;
     const { view } = repo;
     const signature = this.signature(repo);
     const tips = this.resolveTips(repo);
     const upstream = this.upstream(repo)?.hash;
     this.post({ type: 'loading', loading: true });
     try {
-      const options = { firstParent: view.firstParent, dateOrder: view.dateOrder, filter: view.filter, filterScope: view.filterScope };
+      const options = { firstParent: view.firstParent, dateOrder: view.dateOrder, filter: view.filter, filterScope: view.filterScope, signal };
       const [page, incoming, outgoing] = await Promise.all([
         repo.git.history({ ...options, tips, limit }),
         upstream ? repo.git.history({ ...options, tips: [upstream], exclude: tips, limit: PAGE }) : undefined,
         upstream ? repo.git.revList(tips[0], upstream, MAX_OUTGOING) : undefined
       ]);
       if (seq !== this.historySeq) return;
+      this.loadedSeq = seq;
       Object.assign(repo, { tips, signature, loaded: page.commits.length, hasMore: page.hasMore });
       this.post({ type: 'history', append: false, ...page, incoming: incoming?.commits, outgoing });
+    } catch (e) {
+      if (seq === this.historySeq) throw e; // otherwise a newer request stopped this one
     } finally {
       if (seq === this.historySeq) this.post({ type: 'loading', loading: false });
     }
   }
 
   private async loadMore(repo: Repo): Promise<void> {
-    if (this.loadingMore || !repo.hasMore) return;
-    this.loadingMore = true;
     const seq = this.historySeq;
+    // While the history is loading, `repo` still describes the old one. The page asks again when it gets the new one.
+    if (this.loadedSeq !== seq || this.loadingMoreSeq === seq || !repo.hasMore) return;
+    this.loadingMoreSeq = seq;
     try {
       const { firstParent, dateOrder, filter, filterScope } = repo.view;
       const page = await repo.git.history({
-        tips: repo.tips, skip: repo.loaded, limit: PAGE, firstParent, dateOrder, filter, filterScope
+        tips: repo.tips, skip: repo.loaded, limit: PAGE, firstParent, dateOrder, filter, filterScope,
+        signal: this.historyAbort.signal
       });
       if (seq !== this.historySeq) return;
       repo.loaded += page.commits.length;
       repo.hasMore = page.hasMore;
       this.post({ type: 'history', append: true, ...page });
+    } catch (e) {
+      if (seq === this.historySeq) throw e;
     } finally {
-      this.loadingMore = false;
+      if (this.loadingMoreSeq === seq) this.loadingMoreSeq = -1;
     }
   }
 

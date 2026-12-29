@@ -250,7 +250,8 @@ export function branchMenu(branch: Branch): MenuItem[] {
       { label: 'Pull', run: run('pull'), disabled: !branch.upstream },
       { label: branch.upstream ? 'Push' : 'Push and Set Upstream', run: run('push') }
     );
-    if (branch.upstream && branch.ahead && branch.behind) items.push({ label: 'Force Push (With Lease)...', run: run('forcePush') });
+    // `behind` is about the upstream, so it says nothing about a push that goes elsewhere.
+    if (branch.upstream && branch.ahead && (branch.behind || branch.push)) items.push({ label: 'Force Push (With Lease)...', run: run('forcePush') });
     items.push('separator', { label: 'Rename...', run: run('rename') });
   } else items.push('separator');
   items.push(

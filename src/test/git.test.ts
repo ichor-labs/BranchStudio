@@ -149,6 +149,67 @@ describe('Git on a real repository', () => {
     run('switch', 'main');
   });
 
+  test('conflicts of one step are told apart from those of the next', async () => {
+    run('switch', '-c', 'steps', h.base);
+    commit('ტექსტი.txt', 'step 1\n', 'step 1');
+    commit('ტექსტი.txt', 'step 2\n', 'step 2');
+    assert.equal(await git.conflictState(), undefined);
+    await assert.rejects(git.run('rebase', 'refs/heads/left'), GitError);
+    const first = await git.conflictState();
+    assert.ok(first);
+    await assert.rejects(git.run('merge', 'refs/heads/left'), GitError); // refused, so nothing changes
+    assert.equal(await git.conflictState(), first);
+    await assert.rejects(git.run('rebase', '--skip'), GitError); // the next commit conflicts in the same file
+    const second = await git.conflictState();
+    assert.ok(second);
+    assert.notEqual(second, first);
+    await git.run('rebase', '--abort');
+    assert.equal(await git.conflictState(), undefined);
+    run('switch', 'main');
+  });
+
+  test('a push follows pushDefault, pushRemote and push refspecs', async () => {
+    const push = async () => (await git.snapshot()).branches.find(b => b.name === 'main')!.push;
+    assert.equal(await push(), undefined);
+    run('remote', 'add', 'fork', path.join(dir, '.git', 'remote.git'));
+    run('config', 'remote.pushDefault', 'fork');
+    assert.deepEqual(await push(), { remote: 'fork', ref: 'refs/heads/main' });
+    run('config', 'remote.fork.push', 'refs/heads/*:refs/heads/me/*');
+    assert.deepEqual(await push(), { remote: 'fork', ref: 'refs/heads/me/main' });
+    run('config', 'branch.main.pushRemote', 'origin');
+    assert.equal(await push(), undefined);
+    run('config', '--unset', 'branch.main.pushRemote');
+    run('config', '--unset', 'remote.pushDefault');
+    run('remote', 'remove', 'fork');
+  });
+
+  test('isAncestor', async () => {
+    assert.equal(await git.isAncestor(h.base, h.merge), true);
+    assert.equal(await git.isAncestor(h.merge, h.base), false);
+    await assert.rejects(git.isAncestor('missing', h.base), GitError);
+  });
+
+  test('log.showSignature does not get into the output', async () => {
+    const raw = run('cat-file', 'commit', h.feature).split('\n\n');
+    const signed = execFileSync('git', ['hash-object', '-t', 'commit', '-w', '--stdin'], {
+      cwd: dir, encoding: 'utf8', input: `${raw[0]}\ngpgsig -----BEGIN SSH SIGNATURE-----\n bm90IGEgc2lnbmF0dXJl\n -----END SSH SIGNATURE-----\n\nsigned\n\nbody\n`
+    }).trim();
+    run('config', 'log.showSignature', 'true');
+    assert.notEqual(run('log', '-1', '--format=%H', signed), signed); // git does print more than the format
+    assert.equal((await git.history({ tips: [signed], limit: 1 })).commits[0].hash, signed);
+    assert.equal((await git.details(signed)).hash, signed);
+    assert.equal(await git.message(signed), 'signed\n\nbody');
+    run('config', '--unset', 'log.showSignature');
+  });
+
+  test('reading the history can be stopped', async () => {
+    const controller = new AbortController();
+    const running = git.history({ tips: [h.merge], limit: 10, signal: controller.signal });
+    controller.abort();
+    await assert.rejects(running, { name: 'AbortError' });
+    await assert.rejects(git.history({ tips: [h.merge], limit: 10, signal: controller.signal }), { name: 'AbortError' });
+  });
+
   test('branch names are validated', async () => {
     assert.equal(await git.isValidBranchName('features/ok'), true);
     for (const bad of ['a..b', 'a b', '-x', '@{-1}', 'x.lock']) assert.equal(await git.isValidBranchName(bad), false, bad);
@@ -165,7 +226,7 @@ describe('Git on a real repository', () => {
 });
 
 test('parseRefs matches remotes with slashes and notices deleted upstreams', () => {
-  const line = (...fields: string[]) => [...fields, ...Array(8 - fields.length).fill('')].join('\0');
+  const line = (...fields: string[]) => [...fields, ...Array(10 - fields.length).fill('')].join('\0');
   const { branches } = parseRefs([
     line('refs/heads/old', 'h1', '', '', 'refs/remotes/origin/old', 'origin', 'refs/heads/old', 'gone'),
     line('refs/heads/new', 'h2', '', '', 'refs/remotes/origin/new', 'origin', 'refs/heads/new', 'ahead 2, behind 13'),
