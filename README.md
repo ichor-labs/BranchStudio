@@ -25,14 +25,13 @@ If you moved from Visual Studio to VS Code and miss the Manage Branches window, 
 
 ## Installation
 
-You need VS Code 1.90 or later, [Git](https://git-scm.com/) and [Node.js](https://nodejs.org/). Build the extension from the source folder:
+You need VS Code 1.90 or later and [Git](https://git-scm.com/).
+
+Open the Extensions view (`Ctrl+Shift+X`), search for **Branch Studio** by Kvali Labs and click **Install**, or run:
 
 ```
-npm install
-npm run package
+code --install-extension kvalilabs.branch-studio
 ```
-
-Then run **Extensions: Install from VSIX...** from the Command Palette (`F1`) and choose the `.vsix` file that was created.
 
 ## Usage
 
@@ -51,3 +50,16 @@ To change how dates look in the history, set `branchStudio.dateFormat` (default 
 ## Development
 
 Press `F5` in VS Code to run the extension in a separate window. Run the tests with `npm test` and the type checks with `npm run typecheck`.
+
+To build the extension from source you need [Node.js](https://nodejs.org/):
+
+```
+npm install
+npm run package
+```
+
+Then run **Extensions: Install from VSIX...** from the Command Palette (`F1`) and choose the `.vsix` file that was created.
+
+## License
+
+[MIT](LICENSE). The interface icons are [Codicons](https://github.com/microsoft/vscode-codicons) by Microsoft, licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).

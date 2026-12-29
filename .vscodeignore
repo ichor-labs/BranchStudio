@@ -1,6 +1,7 @@
 **
 !package.json
 !README.md
+!LICENSE
 !media/icon.png
 !media/*.svg
 !dist/extension.js
