@@ -2,13 +2,13 @@
   "name": "branch-studio",
   "displayName": "Branch Studio",
   "description": "Visual Studio style Manage Branches window: branch tree, commit graph, incoming/outgoing commits and branch operations in one tab.",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "publisher": "kvalilabs",
   "private": true,
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/giorgi02/BranchStudio.git"
+    "url": "https://github.com/kvalilabs/BranchStudio.git"
   },
   "engines": {
     "vscode": "^1.90.0"
